@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>镜析 · 多模态视觉感知工作台</title>
+  <link rel="icon" href="/static/logo.svg">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/panels.css">
+  <script src="/static/view.js" defer></script>
+  <script src="/static/app.js" defer></script>
+  <script src="/static/actions.js" defer></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <a href="#work" class="brand"><img src="/static/logo.svg" width="36" height="36" alt=""><strong>镜析</strong><span>SIGHTLINE</span></a>
+      <nav aria-label="主导航">
+        <a href="#work" id="workLink" class="on"><i data-i="scan"></i>感知工作台</a>
+        <a href="#metrics" id="metricLink"><i data-i="graph"></i>实验评估</a>
+      </nav>
+      <div class="head-actions">
+        <button id="online" class="plain online"><em class="dot"></em><span>本地服务</span></button>
+        <span class="divider"></span>
+        <button id="settings" class="plain" title="模型设置" aria-label="模型设置"><i data-i="sliders"></i><span>模型设置</span></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="work">
+      <h1 class="sr">多模态感知工作台</h1>
+      <div class="tools">
+        <div class="segment" role="group" aria-label="输入方式">
+          <button data-mode="image" class="on"><i data-i="image"></i>图片分析</button>
+          <button data-mode="video"><i data-i="film"></i>视频跟踪</button>
+          <button data-mode="camera"><i data-i="camera"></i>摄像头</button>
+        </div>
+        <div class="buttons">
+          <div class="relative">
+            <button class="btn" id="samples" aria-expanded="false"><i data-i="grid"></i>示例素材<i data-i="down"></i></button>
+            <div id="sampleList" class="pop samples" hidden></div>
+          </div>
+          <button class="btn primary" id="import"><i data-i="upload"></i><span>导入图片</span></button>
+          <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" hidden>
+        </div>
+      </div>
+      <div class="layout">
+        <div class="workspace card">
+          <div class="bar">
+            <div class="titleline"><i data-i="image" id="mediaIcon"></i><h2 id="fileName">办公桌面</h2><span id="example" class="example">示例</span></div>
+            <div class="meta"><span id="dimensions"></span><button class="icon" title="全屏查看" aria-label="全屏查看" id="expand"><i data-i="expand"></i></button></div>
+          </div>
+          <div class="viewer" id="viewer">
+            <div class="media" id="media">
+              <img id="picture" alt="处理后的视觉分析画面" draggable="false">
+              <div id="overlay" aria-label="检测区域"></div>
+            </div>
+            <video id="playback" playsinline controls hidden></video>
+            <div id="empty" hidden>
+              <div class="empty-icon"><i data-i="upload"></i></div>
+              <b id="emptyTitle">点击导入或拖入一张图片</b>
+              <p id="emptyHint">支持 JPG、PNG、WebP、BMP · 最大 20 MB</p>
+              <button class="btn" id="emptyAction">选择文件</button>
+            </div>
+            <div id="waiting" role="status"><div class="spinner"></div><span>正在读取示例</span></div>
+            <div id="drag" hidden><i data-i="upload"></i>松开文件开始分析</div>
+            <button id="collapse" class="icon" title="退出全屏" aria-label="退出全屏"><i data-i="shrink"></i></button>
+          </div>
+          <div class="viewer-nav">
+            <div class="toggles">
+              <label><input id="showBoxes" type="checkbox" checked><span>检测框</span></label>
+              <label><input id="showOcr" type="checkbox"><span>文字区域</span></label>
+              <button class="plain" id="play" hidden><i data-i="play"></i><span>播放结果</span></button>
+            </div>
+            <button class="plain accent" id="rerun"><i data-i="repeat"></i><span>重新分析</span></button>
+          </div>
+          <div class="progress" id="progress" hidden><div id="progressbar"></div></div>
+        </div>
+        <aside class="analysis card">
+          <div class="bar">
+            <h2>分析结果</h2>
+            <div class="relative">
+              <button class="plain accent" id="save" aria-expanded="false"><i data-i="export"></i>导出<i data-i="down"></i></button>
+              <div class="pop downloads" id="downloadList" hidden>
+                <button data-download="report"><i data-i="code"></i>结构化报告 <small>JSON</small></button>
+                <button data-download="picture"><i data-i="image"></i>分析标注图 <small>PNG</small></button>
+                <button data-download="clean"><i data-i="shield"></i>无标注画面 <small>JPG</small></button>
+                <button data-download="video" hidden><i data-i="film"></i>跟踪视频 <small>MP4</small></button>
+              </div>
+            </div>
+          </div>
+          <div class="numbers" id="numbers"></div>
+          <div class="tabs" role="group" aria-label="结果面板">
+            <button class="on" data-tab="objects">目标列表</button>
+            <button data-tab="plan">智能分析</button>
+            <button data-tab="privacy">安全审查</button>
+          </div>
+          <div class="details" id="details"></div>
+          <div id="panelStatus" class="statusline" aria-live="polite"></div>
+        </aside>
+      </div>
+      <section class="flow card">
+        <div class="bar"><h2>推理流程</h2><span id="latency"></span></div>
+        <div id="models"></div>
+      </section>
+      <div class="footnote"><span><i data-i="shield"></i>本机处理，原始文件不写入服务端磁盘</span><span id="runtime"></span></div>
+    </section>
+    <section id="metrics" hidden>
+      <div class="headline"><div><h1>实验评估</h1><p id="metricsIntro"></p></div><button class="btn" id="exportMetrics"><i data-i="export"></i>下载数据</button></div>
+      <div id="metricsBody"></div>
+    </section>
+  </main>
+  <dialog id="preferences">
+    <form id="options">
+      <div class="bar"><h2>模型设置</h2><button class="icon" type="button" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+      <div class="settings-body">
+        <div id="resources"></div>
+        <div class="dual">
+          <label>检测后端<select name="backend"><option value="torch">PyTorch</option><option value="onnx">ONNX Runtime</option></select></label>
+          <label>推理设备<select name="device"><option value="auto">自动选择</option><option value="cpu">CPU</option><option value="cuda">CUDA</option></select></label>
+        </div>
+        <label class="range">检测置信度 <output id="scoreVal">0.35</output><input name="confidence" type="range" min="0.15" max="0.95" step="0.05" value="0.35"></label>
+        <label class="range">重叠抑制阈值 <output id="iouVal">0.55</output><input name="iou" type="range" min="0.2" max="0.9" step="0.05" value="0.55"></label>
+        <label class="select">文字识别与脱敏<select name="ocr">
+          <option value="sensitive">遮挡疑似敏感区域</option>
+          <option value="all_text">遮挡所有检出的文字</option>
+          <option value="off">关闭 OCR 和文字脱敏</option>
+        </select></label>
+        <p class="notice" id="privacyNotice"></p>
+        <label class="switch"><span>正面人脸遮挡<small>使用 OpenCV 定位，侧脸或遮挡时可能漏检</small></span><input name="faces" type="checkbox"></label>
+        <label class="switch"><span>CLIP 细粒度识别<small>匹配物品类别与细分属性，最多 12 个区域</small></span><input name="clip" type="checkbox" checked></label>
+        <label class="switch"><span>Qwen2.5 语义分析<small>本地生成场景和收纳方案，不可用时使用规则</small></span><input name="llm" type="checkbox" checked></label>
+      </div>
+      <div class="dialog-foot"><button class="plain" type="button" id="defaults">恢复默认</button><button class="btn primary" type="submit">应用设置</button></div>
+    </form>
+  </dialog>
+  <div role="status" id="toast" hidden></div>
+  <video id="cameraSource" hidden muted playsinline></video>
+  <canvas id="cameraCanvas" hidden></canvas>
+</body>
+</html>
