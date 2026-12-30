@@ -29,3 +29,6 @@ dist/
 *.pem
 *.key
 visionlab/samples/
+history/
+*.faiss
+docs/RESUME.md

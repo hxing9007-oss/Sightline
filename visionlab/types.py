@@ -49,6 +49,7 @@ class Similarity:
     detail_score: float | None = None
     detail_margin: float | None = None
     detail_supported: bool = False
+    candidates: list[dict] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -74,6 +75,8 @@ class Object:
     text: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     color: str = ""
+    evidence: dict = field(default_factory=dict)
+    stable_id: str = ""
 
     @property
     def label(self) -> str:
@@ -108,6 +111,8 @@ class Scan:
     height: int
     device: str
     notes: list[str] = field(default_factory=list)
+    quality: dict = field(default_factory=dict)
+    route: dict = field(default_factory=dict)
 
     def export(self) -> dict:
         return {
@@ -118,6 +123,8 @@ class Scan:
             "height": self.height,
             "device": self.device,
             "notes": self.notes,
+            "quality": self.quality,
+            "route": self.route,
             "counts": {
                 "objects": len(self.objects),
                 "classes": len({obj.cls for obj in self.objects}),

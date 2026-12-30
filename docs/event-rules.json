@@ -1,0 +1,15 @@
+{
+  "regions": [
+    {"id": "R1", "points": [[0.14, 0], [0.46, 0], [0.46, 1], [0.14, 1]]},
+    {"id": "R2", "points": [[0.51, 0], [0.83, 0], [0.83, 1], [0.51, 1]]}
+  ],
+  "enabled": ["enter", "exit", "appear", "disappear", "dwell", "stationary", "count"],
+  "categories": [],
+  "confirm": 2,
+  "lost_seconds": 0.18,
+  "dwell_seconds": 0.35,
+  "still_seconds": 0.30,
+  "still_ratio": 0.025,
+  "cooldown": 0.10,
+  "count_window": 0.10
+}

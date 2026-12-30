@@ -8,8 +8,10 @@
   <link rel="icon" href="/static/logo.svg">
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/panels.css">
+  <link rel="stylesheet" href="/static/upgrade.css">
   <script src="/static/view.js" defer></script>
   <script src="/static/app.js" defer></script>
+  <script src="/static/upgrade.js" defer></script>
   <script src="/static/actions.js" defer></script>
 </head>
 <body>
@@ -18,6 +20,7 @@
       <a href="#work" class="brand"><img src="/static/logo.svg" width="36" height="36" alt=""><strong>镜析</strong><span>SIGHTLINE</span></a>
       <nav aria-label="主导航">
         <a href="#work" id="workLink" class="on"><i data-i="scan"></i>感知工作台</a>
+        <a href="#history" id="historyLink"><i data-i="search"></i>本地检索</a>
         <a href="#metrics" id="metricLink"><i data-i="graph"></i>实验评估</a>
       </nav>
       <div class="head-actions">
@@ -37,6 +40,7 @@
           <button data-mode="camera"><i data-i="camera"></i>摄像头</button>
         </div>
         <div class="buttons">
+          <button class="btn" id="ruleShortcut" hidden><i data-i="sliders"></i>事件规则</button>
           <div class="relative">
             <button class="btn" id="samples" aria-expanded="false"><i data-i="grid"></i>示例素材<i data-i="down"></i></button>
             <div id="sampleList" class="pop samples" hidden></div>
@@ -95,6 +99,7 @@
             <button class="on" data-tab="objects">目标列表</button>
             <button data-tab="plan">智能分析</button>
             <button data-tab="privacy">安全审查</button>
+            <button data-tab="events" hidden>事件</button>
           </div>
           <div class="details" id="details"></div>
           <div id="panelStatus" class="statusline" aria-live="polite"></div>
@@ -103,23 +108,75 @@
       <section class="flow card">
         <div class="bar"><h2>推理流程</h2><span id="latency"></span></div>
         <div id="models"></div>
+        <div id="qualityLine" hidden></div>
       </section>
-      <div class="footnote"><span><i data-i="shield"></i>本机处理，原始文件不写入服务端磁盘</span><span id="runtime"></span></div>
+      <div class="footnote"><span><i data-i="shield"></i><span id="privacyFoot">本机分析，检索历史默认关闭</span></span><span id="runtime"></span></div>
+    </section>
+    <section id="history" hidden>
+      <div class="headline">
+        <div><h1>本地检索</h1><p id="libCount">仅检索主动加入的脱敏记录</p></div>
+        <button class="btn" id="rebuild"><i data-i="repeat"></i>重建索引</button>
+      </div>
+      <form id="searchForm" class="card search-form">
+        <div class="search-top">
+          <label class="query"><i data-i="search"></i><input type="search" name="text" maxlength="180" placeholder="搜索物品、画面或场景，如桌面上的电子设备" aria-label="文字检索" autocomplete="off"></label>
+          <input type="file" id="imageQuery" accept="image/jpeg,image/png,image/webp,image/bmp" hidden>
+          <button class="btn" type="button" id="byImage"><i data-i="image"></i>以图搜图</button>
+          <button class="btn primary">检索</button>
+        </div>
+        <div class="search-filters">
+          <label>检索范围<select name="kind"><option value="all">全部记录</option><option value="image">整张图片</option><option value="object">目标物品</option><option value="video">视频关键帧</option></select></label>
+          <label>来源<select name="source"><option value="all">全部来源</option><option value="image">图片</option><option value="video">视频</option><option value="camera">摄像头</option></select></label>
+          <label>物品类别<select name="category"><option value="">不限类别</option></select></label>
+          <label>区域中心色<select name="color"><option value="">不限颜色</option></select></label>
+          <label>返回数量<input type="number" name="top_k" min="1" max="100" value="12" required></label>
+          <label>最低相似度<input type="number" name="threshold" min="-1" max="1" step=".01" value="0" required></label>
+        </div>
+        <div class="date-filter"><label>入库时间从 <input type="datetime-local" name="start"></label><label>到 <input type="datetime-local" name="end"></label>
+          <label title="仅按语义匹配时，可找回漏检场景和待确认物品，仍会执行手动筛选。">文字匹配<select name="matching"><option value="auto">结合类别和颜色</option><option value="clip">仅按视觉语义</option></select></label>
+          <button class="plain accent" type="button" id="clearQuery">重置条件</button></div>
+      </form>
+      <div class="search-status"><h2 id="searchLabel">最近入库</h2><span id="searchInfo" aria-live="polite"></span></div>
+      <div id="results"></div>
+      <p class="note library-note">历史默认关闭。可在对应输入模式的「模型设置」中开启。入库前另做全部文字与正面人脸遮挡，仍可能漏检。只保存处理后的预览、向量及必要元数据。</p>
     </section>
     <section id="metrics" hidden>
-      <div class="headline"><div><h1>实验评估</h1><p id="metricsIntro"></p></div><button class="btn" id="exportMetrics"><i data-i="export"></i>下载数据</button></div>
-      <div id="metricsBody"></div>
+      <div class="headline"><div><h1>实验评估</h1><p>本机实测 · 仅使用指定的公开素材和安全测试样本</p></div><button class="btn" id="getReport"><i data-i="export"></i>下载当前报告</button></div>
+      <div class="card bench-switch">
+        <div id="labChoices" role="group" aria-label="评测类型"></div>
+        <div class="lab-task"><div><strong id="labName"></strong><p id="labNote" class="note"></p></div><button class="btn primary" id="runSuite"><i data-i="play"></i>开始评测</button></div>
+        <div id="labProgress" hidden aria-live="polite"></div>
+      </div>
+      <div id="labBody"></div>
+      <details id="previousBench"><summary>早期基准与完整 COCO 数据</summary>
+      <div class="headline"><div><h2>历史基准测试</h2><p id="metricsIntro"></p></div><button class="btn" id="exportMetrics"><i data-i="export"></i>下载数据</button></div>
+      <div id="metricsBody"></div></details>
     </section>
   </main>
   <dialog id="preferences">
     <form id="options">
       <div class="bar"><h2>模型设置</h2><button class="icon" type="button" data-close aria-label="关闭"><i data-i="close"></i></button></div>
       <div class="settings-body">
-        <div id="resources"></div>
+        <div class="resource-tools"><div id="resources"></div><button type="button" id="releaseModels" class="plain accent">释放模型</button></div>
+        <p id="modelStats" class="note"></p>
+        <div class="dual">
+          <label>分析任务<select name="task"><option value="auto">自动协同</option><option value="detect">快速检测 · 关闭 OCR</option><option value="fine">物品细分类</option><option value="text">文字与隐私</option><option value="organize">智能收纳</option></select></label>
+          <label>单个目标复核次数上限<select name="reviews"><option value="0">不复核</option><option value="1">1 次</option><option value="2">2 次</option></select></label>
+        </div>
         <div class="dual">
           <label>检测后端<select name="backend"><option value="torch">PyTorch</option><option value="onnx">ONNX Runtime</option></select></label>
           <label>推理设备<select name="device"><option value="auto">自动选择</option><option value="cpu">CPU</option><option value="cuda">CUDA</option></select></label>
         </div>
+        <details id="ruleEditor" hidden>
+          <summary>区域与事件规则</summary>
+          <p class="note">按画面归一化坐标设置多边形。点击预览依次添加顶点，至少 3 个点后应用选区。支持多区域。</p>
+          <canvas id="ruleCanvas" width="480" height="230" aria-label="在画面上点选多边形"></canvas>
+          <div class="ruleButtons"><button type="button" class="plain" id="resetPoints">重选</button><button type="button" class="plain" id="allArea">全画面</button><button type="button" class="plain accent" id="applyArea">替换选区</button><button type="button" class="plain accent" id="addArea">新增选区</button></div>
+          <label>每行一个多边形，坐标格式为 x,y，用空格分隔<textarea id="polygons" rows="2" maxlength="9000" spellcheck="false"></textarea></label>
+          <div class="ruleTypes" id="ruleTypes"></div>
+          <div id="ruleNumbers" class="ruleNumbers"></div>
+          <label>限定类别，可输入英文类别名并用逗号分隔<input type="text" id="ruleClasses" placeholder="留空表示全部，如 person,car" maxlength="1024"></label>
+        </details>
         <label class="range">检测置信度 <output id="scoreVal">0.35</output><input name="confidence" type="range" min="0.15" max="0.95" step="0.05" value="0.35"></label>
         <label class="range">重叠抑制阈值 <output id="iouVal">0.55</output><input name="iou" type="range" min="0.2" max="0.9" step="0.05" value="0.55"></label>
         <label class="select">文字识别与脱敏<select name="ocr">
@@ -131,9 +188,18 @@
         <label class="switch"><span>正面人脸遮挡<small>使用 OpenCV 定位，侧脸或遮挡时可能漏检</small></span><input name="faces" type="checkbox"></label>
         <label class="switch"><span>CLIP 细粒度识别<small>匹配物品类别与细分属性，最多 12 个区域</small></span><input name="clip" type="checkbox" checked></label>
         <label class="switch"><span>Qwen2.5 语义分析<small>本地生成场景和收纳方案，不可用时使用规则</small></span><input name="llm" type="checkbox" checked></label>
+        <label class="switch"><span>自适应增强<small>图片质量偏低时对比增强前后的检测结果</small></span><input name="adaptive" type="checkbox"></label>
+        <label class="switch"><span>复用推理结果<small>暂存结构化证据，稳定轨迹按需更新视觉特征</small></span><input name="cache" type="checkbox"></label>
+        <label class="switch"><span>加入本地检索历史<small>仅对当前模式生效。保存脱敏预览、向量与时间位置，可能存在漏遮。</small></span><input name="history" type="checkbox"></label>
+        <p id="optionError" role="alert"></p>
       </div>
       <div class="dialog-foot"><button class="plain" type="button" id="defaults">恢复默认</button><button class="btn primary" type="submit">应用设置</button></div>
     </form>
+  </dialog>
+  <dialog id="viewerDialog">
+    <div class="bar"><h2 id="viewTitle"></h2><button class="icon" aria-label="关闭预览" id="viewClose"><i data-i="close"></i></button></div>
+    <div id="viewContent"></div>
+    <div class="dialog-foot" id="viewActions"></div>
   </dialog>
   <div role="status" id="toast" hidden></div>
   <video id="cameraSource" hidden muted playsinline></video>

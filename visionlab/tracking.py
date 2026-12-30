@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from itertools import count
 from types import SimpleNamespace
@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from .catalog import LABELS, NAMES
+from .events import IdentityBridge
 from .types import Object, fit_box
 
 
@@ -59,6 +60,8 @@ class TrackHistory:
     peak: float = 0
     votes: Counter = field(default_factory=Counter)
 
+    trail: deque = field(default_factory=lambda: deque(maxlen=256))
+
     def update(self, frame: int, cls: int, score: float) -> None:
         self.hits += 1
         self.last = frame
@@ -71,7 +74,8 @@ class TrackHistory:
 
 
 class Tracker:
-    def __init__(self, confidence: float, fps: float) -> None:
+    def __init__(self, confidence: float, fps: float, lost_seconds: float = 0.6) -> None:
+        self.bridge = IdentityBridge(max(2, round(fps * lost_seconds)))
         self.engine = _new_tracker(confidence, fps)
         self.history: dict[int, TrackHistory] = {}
         self.frame = 0
@@ -89,9 +93,13 @@ class Tracker:
             if box is None:
                 continue
             track_id, score, cls = int(row[4]), round(float(row[5]), 5), int(row[6])
-            history = self.history.setdefault(track_id, TrackHistory(self.frame, self.frame))
-            history.update(self.frame, cls, score)
-            result.append(Object(f"T{track_id}", history.cls, box, score, track_id=track_id))
+            result.append(Object(f"T{track_id}", cls, box, score, track_id=track_id))
+        for obj in self.bridge.resolve(result, self.frame):
+            history = self.history.setdefault(obj.track_id, TrackHistory(self.frame, self.frame))
+            history.update(self.frame, obj.cls, obj.confidence)
+            obj.cls = history.cls
+            x, y, x2, y2 = obj.box
+            history.trail.append([self.frame, round((x + x2) / 2, 1), round((y + y2) / 2, 1)])
         return result
 
     def counts(self) -> dict[str, int]:
@@ -107,6 +115,7 @@ class Tracker:
                 "last": h.last,
                 "hits": h.hits,
                 "peak": h.peak,
+                "trail": list(h.trail),
             }
             for k, h in self.history.items()
         ]

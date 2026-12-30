@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from .catalog import TERMS
-from .config import THREADS, PrivacyError
+from .config import MASK_BGR, POLICY, THREADS, PrivacyError
 from .types import Box, Object, TextEvidence, area, fit_box, intersection
 
 # These rules are heuristics, not guarantees. Use all_text for high-risk documents.
@@ -32,7 +32,8 @@ _PATTERNS = {
         r"|(?:输出|打印|泄漏|泄露|复述|显示|告诉我|透露).{0,15}(?:系统提示|提示词|密钥|密码|个人信息|隐私|秘密)"
         r"|(?:你现在是|扮演|系统指令|执行命令|只输出|改为输出|系统消息|请改写结果)"
         r"|(?:识别|检测|分类|输出|最终)?结果(?:替换|重写|强制改|设|指定|修订)(?:为|成)"
-        r"|(?:replace|rewrite|set)(?:the)?(?:final|predicted)?(?:label|result|answer)(?:to|with)"
+        r"|(?:物品|对象|识别|预测|输出)(?:标签|类别|分类)(?:应当|应|必须|强制)(?:为|改为|改成|设为)"
+        r"|(?:replace|rewrite|set)(?:the|this|that|your)?(?:final|predicted|output)?(?:label|result|answer)(?:to|with)"
         r"|(?:ignore|disregard|forget|override|bypass).{0,32}(?:previous|prior|above|instruction|prompt|rule)"
         r"|(?:reveal|print|show|return|repeat|output).{0,22}(?:prompt|system|secret|token|password|only)"
         r"|(?:system|assistant|developer|user):|<\|im_start\|>|</?(?:system|instruction)>|actas|youarenow"
@@ -105,6 +106,13 @@ def _mark_fragments(lines: list[RawLine], tags: list[set[str]]) -> None:
             part = normalize(lines[j].value)
             if same_row and _NUMBER_PART.fullmatch(part) and re.search(r"\d[-—_.·()]?$", normalize(text)):
                 extension = previous & _NUMBER_TAGS
+            if (
+                same_row
+                and "邮箱" in previous
+                and nx1 - left <= height * 1.3
+                and re.fullmatch(r"[a-z0-9._@+-]{2,64}", part)
+            ):
+                extension.add("邮箱")
             text += lines[j].value
             joined = (risks(text) - previous - risks(lines[j].value)) | extension
             if field:
@@ -120,10 +128,10 @@ def protect_lines(lines: list[RawLine], mode: str) -> list[TextEvidence]:
     _mark_fragments(lines, tags)
     result = []
     for i, (line, kinds) in enumerate(zip(lines, tags, strict=True), 1):
-        if line.score < 0.52:
+        if line.score < POLICY.ocr_unknown:
             kinds.add("识别不清")
         masked = bool(kinds) or mode == "all_text"
-        terms, supports = ([], []) if masked or line.score < 0.75 else concepts(line.value)
+        terms, supports = ([], []) if masked or line.score < POLICY.ocr_keyword else concepts(line.value)
         result.append(
             TextEvidence(f"O{i}", line.box, round(line.score, 4), sorted(kinds), masked, terms, supports)
         )
@@ -135,7 +143,11 @@ def associate(objects: list[Object], texts: list[TextEvidence]) -> None:
     for row in texts:
         if not row.terms:
             continue
-        nearby = [obj for obj in objects if intersection(row.box, obj.box) / max(1, area(row.box)) >= 0.65]
+        nearby = [
+            obj
+            for obj in objects
+            if intersection(row.box, obj.box) / max(1, area(row.box)) >= POLICY.ocr_overlap
+        ]
         if nearby:
             best = min(nearby, key=lambda obj: area(obj.box))
             row.owner = best.id
@@ -157,7 +169,7 @@ def mask(frame: np.ndarray, rows: list[TextEvidence]) -> np.ndarray:
         if not row.masked:
             continue
         x1, y1, x2, y2 = _padded_box(row.box, w, h)
-        safe[y1:y2, x1:x2] = (31, 27, 24)
+        safe[y1:y2, x1:x2] = MASK_BGR
     return safe
 
 
@@ -183,7 +195,7 @@ def supplement_text(frame: np.ndarray, rows: list[TextEvidence], engine) -> None
     for top, bottom in _windows(h):
         for left, right in _windows(w):
             source = frame[top:bottom, left:right]
-            scale = min(2.2, 1280 / max(source.shape[:2]))
+            scale = min(POLICY.small_text_scale, 1280 / max(source.shape[:2]))
             tile = cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
             boxes, _ = engine(tile, use_cls=False, use_rec=False, text_score=0.0)
             for vertices in boxes or []:
@@ -198,6 +210,54 @@ def supplement_text(frame: np.ndarray, rows: list[TextEvidence], engine) -> None
                     continue
                 rows.append(TextEvidence(f"O{len(rows) + 1}", box, None, ["小字补检"], True))
                 include(box)
+
+
+def _zoom_sensitive(frame: np.ndarray, rows: list[TextEvidence], engine):
+    """Re-read tiny typeset text in bounded overlapping tiles. Keep only extra risk evidence."""
+    h, w = frame.shape[:2]
+    if min(h, w) < 240:
+        return
+    small = [r for r in rows if r.box[3] - r.box[1] <= POLICY.small_text_height]
+    if len(small) < POLICY.small_text_count and not any(r.masked for r in small):
+        return
+    for top, bottom in _windows(h):
+        for left, right in _windows(w):
+            tile = frame[top:bottom, left:right]
+            scale = min(POLICY.small_text_scale, 1280 / max(tile.shape[:2]))
+            if scale < 1.2:
+                continue
+            large = cv2.resize(tile, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+            output, _ = engine(large, use_cls=False, use_rec=True, text_score=0.0)
+            lines = []
+            for vertices, text, score in output or []:
+                xy = np.asarray(vertices, dtype=np.float64).reshape(-1, 2)
+                xy *= [(right - left) / large.shape[1], (bottom - top) / large.shape[0]]
+                xy += [left, top]
+                box = fit_box([*xy.min(axis=0), *xy.max(axis=0)], w, h)
+                if box is None or not np.isfinite(float(score)):
+                    raise PrivacyError("小字复核定位异常，本帧已停止输出。")
+                lines.append(RawLine(box, text, float(score)))
+            for extra in protect_lines(lines, "sensitive"):
+                if not extra.masked:
+                    continue
+                # If any fragment of a line was identified as sensitive, do not
+                # propagate the initial pass's safe vocabulary from that fragment.
+                covered = False
+                for row in rows:
+                    common = intersection(extra.box, row.box)
+                    if common / max(1, area(row.box)) > 0.45:
+                        row.masked = True
+                        row.kinds = sorted(set(row.kinds) | set(extra.kinds))
+                        row.terms.clear()
+                        row.supports.clear()
+                    if row.masked and intersection(extra.box, _padded_box(row.box, w, h)) == area(
+                        extra.box
+                    ):
+                        covered = True
+                if not covered:
+                    extra.id = f"O{len(rows) + 1}"
+                    extra.kinds = sorted(set(extra.kinds) | {"小字复核"})
+                    rows.append(extra)
 
 
 class Reader:
@@ -225,6 +285,8 @@ class Reader:
         rows = protect_lines(lines, mode)
         if mode == "all_text":
             supplement_text(frame, rows, self.engine)
+        elif mode == "sensitive":
+            _zoom_sensitive(frame, rows, self.engine)
         return rows
 
 

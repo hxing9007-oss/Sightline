@@ -106,6 +106,9 @@ class UploadedVideo:
             stream = self.container.streams.video[0]
             self.fps = valid_fps(float(stream.average_rate or 25))
             self.total = int(stream.frames or 0)
+            self.pts_start = None
+            self.time_s = 0.0
+            self.next_index = 0
             self._validate(stream.width, stream.height)
             if self.total > MAX_FRAMES:
                 raise VisionError(f"网页最多处理 {MAX_FRAMES} 帧，长视频请用命令行。")
@@ -127,6 +130,13 @@ class UploadedVideo:
         if frame is None:
             return None
         self._validate(frame.width, frame.height)
+        if self.pts_start is None and frame.time is not None:
+            self.pts_start = float(frame.time)
+        self.time_s = max(
+            self.time_s,
+            float(frame.time) - self.pts_start if frame.time is not None else self.next_index / self.fps,
+        )
+        self.next_index += 1
         return frame.to_ndarray(format="bgr24")
 
     def close(self) -> None:

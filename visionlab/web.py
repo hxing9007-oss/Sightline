@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import threading
 from contextlib import suppress
@@ -21,6 +22,7 @@ from .config import (
     BENCH_REPORT,
     CLIP_PATH,
     ONNX_PATH,
+    POLICY,
     SAMPLES,
     STATIC,
     VIDEO_MAX,
@@ -39,11 +41,13 @@ from .media import (
 )
 from .pipeline import Engine, Result, Sequence
 from .reasoning import ollama_status
+from .web_extra import register
 
 IMAGES = {"desk": "desk.jpg", "coffee": "coffee.jpg", "privacy": "privacy.png"}
 app = FastAPI(title="Sightline", docs_url=None, redoc_url=None, openapi_url=None)
 engine = Engine()
-slots = threading.BoundedSemaphore(2)
+slots = threading.BoundedSemaphore(POLICY.max_tasks)
+LOG = logging.getLogger("sightline.web")
 
 
 class Job(BaseModel):
@@ -72,7 +76,12 @@ def local(headers) -> bool:
 async def protect(request: Request, call_next):
     if not local(request.headers):
         return JSONResponse({"error": "仅允许本机同源访问"}, status_code=403)
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        # Do not log the request, query text, model output or OS exception message.
+        LOG.error("local_request_failed reason=%s", type(exc).__name__)
+        response = JSONResponse({"error": "本机服务处理失败，请检查模型与可用资源。"}, status_code=500)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -103,6 +112,7 @@ def status():
         "clip": CLIP_PATH.is_file(),
         "ollama": ollama_status(),
         "loaded": list(engine.models),
+        "runtime": engine.status(),
     }
 
 
@@ -199,7 +209,7 @@ async def _image(ws: WebSocket, job: Job):
         {"type": "perception", "report": scan.export(), "preview": await run(jpeg_string, safe)}
     )
     result = await run(engine.enrich, safe, scan, job.options)
-    await ws.send_json({"type": "result", "report": result.report})
+    await ws.send_json(await run(_packet, result))
 
 
 async def _camera_input(ws: WebSocket):
@@ -236,7 +246,7 @@ async def _sequence(ws: WebSocket, job: Job):
                 break
             if video and seq.tracker.frame >= MAX_FRAMES:
                 raise VisionError("超出网页帧数限制，请使用命令行。")
-            safe, scan = await run(seq.step, frame)
+            safe, scan = await run(seq.step, frame, video.time_s if video else None)
             if video:
                 if recorder is None:
                     recorder = await run(Recorder, buffer, fps, frame.shape)
@@ -281,7 +291,7 @@ async def stream(ws: WebSocket):
         return
     try:
         start = await asyncio.wait_for(ws.receive_text(), timeout=15)
-        if len(start) > 4096:
+        if len(start) > 16384:
             raise VisionError("参数过长。")
         job = Job.model_validate_json(start)
         if job.mode == "image":
@@ -307,4 +317,5 @@ async def stream(ws: WebSocket):
             await ws.close()
 
 
+register(app, engine, slots)
 app.mount("/static", StaticFiles(directory=STATIC, check_dir=False), name="static")

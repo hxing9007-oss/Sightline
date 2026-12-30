@@ -15,7 +15,8 @@ import numpy as np
 from websockets.sync.client import connect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from visionlab.config import ROOT, SAMPLES
+from visionlab.config import EVENT_TYPES, ROOT, SAMPLES
+from visionlab.integration_lab import test_rules
 from visionlab.media import annotate, decode_image, encode_jpeg
 
 
@@ -69,7 +70,13 @@ def run_images(client: httpx.Client) -> dict[str, bytes]:
 
 
 def run_video(url: str) -> dict[str, bytes]:
-    options = {"clip": False, "llm": False, "ocr": "off"}
+    options = {
+        "backend": "onnx",
+        "device": "cpu",
+        "llm": True,
+        "ocr": "sensitive",
+        "rules": test_rules().model_dump(mode="json"),
+    }
     with connect(url, max_size=170 * 1024**2, proxy=None, ping_timeout=120) as ws:
         ws.send(json.dumps({"mode": "video", "options": options}))
         ws.send((SAMPLES / "street.mp4").read_bytes())
@@ -91,6 +98,12 @@ def run_video(url: str) -> dict[str, bytes]:
     stream = report["stream"]
     require(bool(video) and frames == sorted(set(frames)) and frames[-1] == 62, "Incomplete stream")
     require(stream["unique"] == len({track["id"] for track in stream["tracks"]}), "Track ID mismatch")
+    require(not set(EVENT_TYPES) - set(stream["event_totals"]), "Missing event type")
+    require(bool(stream["keyframes"]), "No protected keyframe")
+    require(
+        stream["event_summary"]["calls"] == 1 and stream["event_summary"]["status"] == "ok",
+        "No live event summary",
+    )
     with av.open(io.BytesIO(video)) as media:
         require(not media.streams.audio, "Unexpected audio")
         require(media.streams.video[0].codec_context.name == "h264", "Unexpected video codec")

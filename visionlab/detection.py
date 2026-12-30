@@ -91,7 +91,6 @@ def automatic_device(backend: str) -> str:
 
 def _torch_net(device: str):
     import torch
-
     from ultralytics import YOLO as Network
 
     torch.set_num_threads(THREADS)
@@ -122,6 +121,8 @@ class OnnxDetector:
 
         if not path.is_file():
             raise VisionError("找不到 ONNX 模型，请先运行 python -m visionlab export。")
+        if device == "cuda" and "CUDAExecutionProvider" not in ort.get_available_providers():
+            raise VisionError("ONNX Runtime 没有 CUDA 提供程序，将尝试 CPU。")
         providers = ["CPUExecutionProvider"]
         if device != "cpu" and "CUDAExecutionProvider" in ort.get_available_providers():
             providers.insert(0, "CUDAExecutionProvider")
@@ -182,12 +183,64 @@ def export_onnx() -> dict:
         box_error, score_error = float(delta[:, :4].max()), float(delta[:, 4:].max())
         if box_error > 0.1 or score_error > 0.001:
             raise VisionError("ONNX 数值误差超限，未覆盖文件。")
+        from .config import SAMPLES
+        from .media import decode_image
+        from .types import overlap
+
+        samples = []
+        for name in ("desk.jpg", "coffee.jpg", "street.jpg"):
+            frame = decode_image((SAMPLES / name).read_bytes())
+            batch, scale, padding = letterbox(frame)
+            reference = detector.predict(batch)
+            output = ort.predict(batch)
+            if reference.shape != output.shape or not np.isfinite(output).all():
+                raise VisionError("样例图片的 ONNX 输出无效，未覆盖文件。")
+            errors = np.abs(reference - output)
+            bbox = float(errors[:, :4].max())
+            cls = float(errors[:, 4:].max())
+            decoded = [decode(x, frame.shape, scale, padding, 0.35, 0.55) for x in (reference, output)]
+            reference_boxes, pool = decoded
+            if bbox > 0.1 or cls > 0.001 or len(pool) != len(reference_boxes):
+                raise VisionError("实图预测误差或框数量不一致，未覆盖文件。")
+            matched = []
+            for obj in reference_boxes:
+                iou, index = max(
+                    (
+                        (overlap(obj.box, other.box), i)
+                        for i, other in enumerate(pool)
+                        if obj.cls == other.cls
+                    ),
+                    default=(0, -1),
+                )
+                if index < 0 or iou < 0.95 or abs(pool[index].confidence - obj.confidence) > 0.001:
+                    raise VisionError("实图预测类别、框或分数不一致，未覆盖文件。")
+                pool.pop(index)
+                matched.append(round(iou, 6))
+            samples.append(
+                {
+                    "sample": name,
+                    "matched": len(matched),
+                    "min_iou": min(matched, default=None),
+                    "max_box_error_px": round(bbox, 7),
+                    "max_score_error": round(cls, 9),
+                }
+            )
+        if not any(row["matched"] for row in samples):
+            raise VisionError("实图验证未产生检测框，未覆盖文件。")
         del ort
         os.replace(path, ONNX_PATH)
     return {
         "file": ONNX_PATH.name,
         "shape": list(expected.shape),
         "opset": 17,
+        "samples": samples,
+        "check": {
+            "confidence": 0.35,
+            "nms": 0.55,
+            "min_iou": 0.95,
+            "box_atol_px": 0.1,
+            "score_atol": 0.001,
+        },
         "max_box_error_px": round(box_error, 7),
         "max_score_error": round(score_error, 9),
     }

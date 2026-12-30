@@ -37,6 +37,8 @@ function exportResult(key) {
   canvas.toBlob(blob=>saveBlob(blob,prefix+"-analysis.png"),"image/png");
 }
 function configure(values){
+  showRules(values.rules);
+  $("#optionError").textContent="";
   for(const [key,value] of Object.entries(values)){
     const field=form.elements.namedItem(key);if(!field)continue;
     if(field.type==="checkbox")field.checked=value;else field.value=value;
@@ -46,7 +48,11 @@ function configure(values){
 function updatePreferences() {
   $("#scoreVal").value=Number(form.elements.confidence.value).toFixed(2);
   $("#iouVal").value=Number(form.elements.iou.value).toFixed(2);
-  const ocr=form.elements.ocr.value;
+  const mode=form.elements.task.value, fast=mode==="detect";
+  const ocr=fast?"off":form.elements.ocr.value;
+  for(const key of ["ocr","reviews","adaptive"])form.elements[key].disabled=fast;
+  form.elements.clip.disabled=fast||mode==="text";
+  form.elements.llm.disabled=!["auto","organize"].includes(mode);
   $("#privacyNotice").textContent=ocr==="off"?"关闭后，文字将原样出现在预览和导出中。":
     (ocr==="all_text"?"将额外分块放大补检小字，耗时更长。":state.mode==="image"?"":"逐帧 OCR 会降低帧率。")+"识别可能漏检，分享前请人工检查。";
   $("#privacyNotice").classList.toggle("pending",ocr==="off");
@@ -54,6 +60,8 @@ function updatePreferences() {
 async function statusCheck(){
   try{
     const s=await api("/api/status");
+    const mem=s.runtime?.resources;
+    $("#modelStats").textContent=mem?"当前服务占用 "+mem.rss_mb+" MB · 可用内存 "+mem.ram_free_mb+" MB · 缓存 "+s.runtime.cache.items+" 项":"";
     $("#online span").textContent="本地运行";$("#online .dot").classList.remove("off");
     $("#online").title="服务在线 · "+(s.ollama.ready?s.ollama.model+" 已就绪":"Ollama 暂不可用，启用规则回退");
     $("#resources").innerHTML=[["YOLO11",s.yolo],["ONNX",s.onnx],["CLIP",s.clip],["Qwen2.5",s.ollama.ready]]
@@ -65,7 +73,7 @@ async function statusCheck(){
 }
 function openPreferences(){
   if(state.busy)return;
-  configure(opts());statusCheck();prefs.showModal();
+  configure(opts());statusCheck();prefs.showModal();prefs.scrollTop=0;
 }
 function toggleFull() {
   if(document.fullscreenElement)document.exitFullscreen();
@@ -137,11 +145,19 @@ function renderBench(b){
   $("#metricsBody").innerHTML=html+'</div><p class="metric-end">当前展示本机最近一次保存的实验结果</p>';
 }
 async function route(){
-  const metrics=location.hash==="#metrics";
-  if(metrics&&state.busy)stopJob();
-  hidden("#metrics",!metrics);hidden("#work",metrics);
-  $("#workLink").classList.toggle("on",!metrics);$("#metricLink").classList.toggle("on",metrics);
-  if(!metrics){fitMedia();drawRegions();return;}
+  const metrics=location.hash==="#metrics",history=location.hash==="#history",work=!metrics&&!history;
+  if(!work&&state.busy)stopJob();
+  if(!work&&state.playing){video.pause();state.playing=false;controls();}
+  hidden("#metrics",!metrics);hidden("#history",!history);hidden("#work",!work);
+  $("#workLink").classList.toggle("on",work);$("#metricLink").classList.toggle("on",metrics);$("#historyLink").classList.toggle("on",history);
+  clearTimeout(labTimer);
+  if(history){await openLibrary();return;}
+  if(work){
+    if(!state.report&&!state.busy&&state.example&&state.sample==="desk")showDemo();
+    else {fitMedia();drawRegions();}
+    return;
+  }
+  loadLab();
   $("#metricsBody").innerHTML=blank("graph","正在读取本机报告");
   $("#exportMetrics").disabled=true;
   try{
@@ -165,13 +181,17 @@ function initialize(){
   $("#online").onclick=openPreferences;$("#settings").onclick=openPreferences;
   $("[data-close]").onclick=()=>prefs.close();$("#defaults").onclick=()=>configure(defaults(state.mode));
   form.oninput=updatePreferences;
-  form.onsubmit=event=>{
+  form.onsubmit=async event=>{
     event.preventDefault();const next=defaults(state.mode);
     Object.keys(next).forEach(k=>{
       const field=form.elements.namedItem(k);
-      next[k]=field.type==="checkbox"?field.checked:field.type==="range"?Number(field.value):field.value;
+      if(!field)return;
+      next[k]=field.type==="checkbox"?field.checked:typeof next[k]==="number"?Number(field.value):field.value;
     });
-    state.options[state.mode]=next;prefs.close();renderPipeline();
+    try{
+      if(state.mode!=="image")next.rules=await validatedRules();
+    }catch(error){$("#optionError").textContent=error.message;$("#ruleEditor").open=true;$("#optionError").scrollIntoView();return;}
+    state.options[state.mode]=next;prefs.close();renderPipeline();controls();
     notify(state.report?"设置已保存。点击「重新分析」用于当前素材。":"设置已保存，将应用于下一次分析。");
   };
   file.onchange=()=>chooseFile(file.files[0]);
@@ -191,6 +211,6 @@ function initialize(){
   $("#exportMetrics").onclick=()=>saveJSON(state.metrics,"sightline-benchmark.json");
   window.addEventListener("pagehide",()=>{state.socket?.close();cleanupCamera();});
   window.addEventListener("hashchange",route);
-  statusCheck();showDemo();route();
+  initUpgrade();statusCheck();route();
 }
 initialize();

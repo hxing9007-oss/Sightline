@@ -1,6 +1,6 @@
 [project]
 name = "sightline-local"
-version = "1.0.0"
+version = "2.0.0"
 description = "Local visual perception, tracking and evidence-grounded organization"
 requires-python = ">=3.11,<3.14"
 dynamic = ["dependencies"]
@@ -16,7 +16,7 @@ dependencies = {file = ["requirements.txt"]}
 include = ["visionlab*"]
 
 [tool.setuptools.package-data]
-visionlab = ["static/*", "samples/*"]
+visionlab = ["static/*", "samples/*", "calibration.json", "fixtures/*.json"]
 
 [project.scripts]
 sightline = "visionlab.cli:main"

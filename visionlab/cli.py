@@ -53,6 +53,12 @@ def _arguments() -> argparse.ArgumentParser:
         arg.add_argument("--no-clip", action="store_true")
         arg.add_argument("--no-llm", action="store_true")
         arg.add_argument("--max-crops", type=int, default=12)
+        arg.add_argument("--task", choices=("auto", "detect", "fine", "text", "organize"), default="auto")
+        arg.add_argument("--reviews", type=int, default=1)
+        arg.add_argument("--history", action="store_true", help="将额外脱敏的缩略图和向量保存至本机历史库")
+        arg.add_argument("--no-cache", action="store_true")
+        arg.add_argument("--no-adaptive", action="store_true")
+        arg.add_argument("--rules", type=Path, help="视频区域与事件策略 JSON")
 
     bench = actions.add_parser("benchmark", help="检测、推理速度、隐私、幻觉和指令隔离评估")
     bench.add_argument("--dataset", type=Path, default=ROOT / "data" / "coco8")
@@ -60,6 +66,31 @@ def _arguments() -> argparse.ArgumentParser:
     bench.add_argument("--repeats", type=int, default=3)
     bench.add_argument("--no-llm", action="store_true")
     bench.add_argument("--out", type=Path, default=BENCH_REPORT)
+    from .experiments import SUITES
+
+    lab = actions.add_parser("evaluate", help="运行一个扩展实验或全部实验")
+    lab.add_argument("suite", choices=(*SUITES, "all"))
+    lab.add_argument("--limit", type=int)
+    query = actions.add_parser("search", help="在已授权入库的记录中搜索")
+    query.add_argument("text", nargs="?", default="")
+    query.add_argument("--image", type=Path)
+    query.add_argument("--entry", type=int)
+    query.add_argument("--category", default="")
+    query.add_argument("--color", default="")
+    query.add_argument("--kind", choices=["all", "image", "object", "video"], default="all")
+    query.add_argument("--source", choices=["all", "video", "image", "camera"], default="all")
+    query.add_argument("--threshold", type=float, default=0.0)
+    query.add_argument(
+        "--semantic-only",
+        action="store_true",
+        help="按 CLIP 语义排序，保留手动筛选，关闭从文字自动提取的类别与颜色条件",
+    )
+    query.add_argument("--top-k", type=int, default=10)
+    query.add_argument("--start")
+    query.add_argument("--end")
+    library = actions.add_parser("library", help="管理本机检索库")
+    library.add_argument("operation", choices=("status", "rebuild", "delete", "delete-media"))
+    library.add_argument("key", nargs="?")
     return parser
 
 
@@ -76,6 +107,10 @@ def doctor() -> int:
     for name in [
         "torch",
         "torchvision",
+        "faiss-cpu",
+        "jsonschema",
+        "pycocotools",
+        "psutil",
         "ultralytics",
         "lap",
         "opencv-python",
@@ -125,9 +160,15 @@ def _options(args) -> Options:
             faces=args.faces,
             llm=not args.no_llm,
             max_crops=args.max_crops,
+            task=args.task,
+            cache=not args.no_cache,
+            adaptive=not args.no_adaptive,
+            history=args.history,
+            reviews=args.reviews,
+            rules=json.loads(args.rules.read_text(encoding="utf-8-sig")) if args.rules else {},
         )
-    except ValidationError as exc:
-        raise VisionError("检查置信度（0.15–0.95）、IoU（0.2–0.9）和裁剪数（1–32）。") from exc
+    except (ValidationError, ValueError) as exc:
+        raise VisionError("请检查阈值、复核次数、裁剪数和区域规则 JSON。") from exc
 
 
 def _save(result, out: Path) -> None:
@@ -171,7 +212,18 @@ def _sequence(args, out: Path, engine, options: Options):
             ok, frame = cap.read()
             if not ok:
                 break
-            safe, scan = seq.step(frame)
+            source_time = None
+            if not camera:
+                stamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                if (
+                    stamp >= 0
+                    and (seq.tracker.frame == 0 or stamp > seq.timestamp)
+                    and stamp < float("inf")
+                ):
+                    source_time = stamp
+                else:
+                    source_time = seq.timestamp + 1 / fps
+            safe, scan = seq.step(frame, source_time)
             marked = annotate(safe, scan.objects)
             if not camera or args.record:
                 if recorder is None:
@@ -179,7 +231,16 @@ def _sequence(args, out: Path, engine, options: Options):
                 recorder.write(marked)
             if log:
                 log.write(
-                    json.dumps({"frame": seq.tracker.frame, **scan.export()}, ensure_ascii=False) + "\n"
+                    json.dumps(
+                        {
+                            "frame": seq.tracker.frame,
+                            "time_s": round(seq.timestamp, 4),
+                            "events": seq.events.new,
+                            **scan.export(),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
                 )
             if seq.tracker.frame % 30 == 0:
                 print(
@@ -214,7 +275,7 @@ def _run(args) -> None:
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise VisionError("输出目录非空，请指定新目录以免覆盖已有分析。")
     out.mkdir(exist_ok=True, parents=True)
-    if options.ocr == "off":
+    if options.ocr == "off" or options.task == "detect":
         print("注意：本次不进行文字识别或文字脱敏。")
     if args.action == "image":
         if not args.source.is_file() or args.source.stat().st_size > IMAGE_MAX:
@@ -235,13 +296,65 @@ def main(argv=None) -> int:
         elif args.action == "doctor":
             return doctor()
         elif args.action == "export":
+            import hashlib
+            from datetime import UTC
+            from importlib.metadata import version
+
+            from .config import ONNX_PATH, REPORT_DIR
             from .detection import export_onnx
 
-            print(json.dumps(export_onnx(), ensure_ascii=False, indent=2))
+            report = {
+                "created_at": datetime.now(UTC).isoformat(),
+                "result": export_onnx(),
+                "sha256": hashlib.sha256(ONNX_PATH.read_bytes()).hexdigest(),
+                "packages": {lib: version(lib) for lib in ("torch", "onnx", "onnxruntime")},
+            }
+            REPORT_DIR.mkdir(parents=True, exist_ok=True)
+            (REPORT_DIR / "export.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8"
+            )
+            print(json.dumps(report["result"], ensure_ascii=False, indent=2))
         elif args.action == "benchmark":
             from .evaluation import benchmark
 
             benchmark(args.dataset, args.split, args.repeats, not args.no_llm, args.out)
+        elif args.action == "evaluate":
+            from .experiments import SUITES, evaluate
+            from .pipeline import Engine
+
+            engine = Engine()
+            for name in SUITES if args.suite == "all" else (args.suite,):
+                report = evaluate(name, engine, args.limit)
+                print(name, report["seconds"], "秒，输出至 reports/upgrade/")
+                engine.release()
+        elif args.action == "library":
+            from .library import LIBRARY
+
+            if args.operation == "status":
+                out = LIBRARY.status()
+            elif args.operation == "rebuild":
+                out = LIBRARY.rebuild()
+            elif not args.key:
+                raise VisionError("需要记录 ID 或媒体组 ID。")
+            else:
+                out = {"deleted": LIBRARY.delete(args.key, args.operation == "delete-media")}
+            print(json.dumps(out, ensure_ascii=False))
+        elif args.action == "search":
+            from .library import Filters, search
+            from .media import decode_image
+            from .pipeline import Engine
+
+            f = Filters.model_validate({k: v for k, v in vars(args).items() if k in Filters.model_fields})
+            if args.image and (not args.image.is_file() or args.image.stat().st_size > IMAGE_MAX):
+                raise VisionError("请检查查询图片文件。")
+            image = decode_image(args.image.read_bytes()) if args.image else None
+            print(
+                json.dumps(
+                    search(Engine(), f, text=args.text, image=image, entry=args.entry),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
         elif args.action == "serve":
             from .server import serve
 
@@ -255,6 +368,9 @@ def main(argv=None) -> int:
         return 0
     except (VisionError, OSError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
+        return 1
+    except ValueError:
+        print("错误：请检查输入、检索条件和模型配置。", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

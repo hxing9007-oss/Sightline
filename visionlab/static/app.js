@@ -33,6 +33,10 @@ function controls() {
   $("#import").innerHTML=icon(isCam?busy?"stop":"camera":"upload")+action;
   $("#import").disabled=busy&&!isCam;
   $("#samples").disabled=busy;
+  hidden('[data-tab="events"]',isImage);
+  hidden("#ruleShortcut",isImage);
+  $("#ruleShortcut").disabled=busy;
+  $("#privacyFoot").textContent=opts().history?"已开启本模式检索历史，仅保存脱敏预览与索引":r?.history?"本次已保存脱敏示例，本模式的自动入库仍关闭":"本机分析，当前模式未开启检索历史";
   $("#settings").disabled=busy;$("#online").disabled=busy;
   file.accept=isImage?"image/jpeg,image/png,image/webp,image/bmp":"video/mp4,video/webm,video/quicktime,.avi,.mkv";
   $("#mediaIcon").innerHTML=icon(isCam?"camera":isImage?"image":"film");
@@ -77,20 +81,22 @@ function renderStatus() {
     end=review?'<span class="pending">'+review+' 个待复核</span>':'<span>'+icon("shield")+'已完成证据校验</span>';
   }else status="尚未开始分析";
   $("#panelStatus").innerHTML="<span>"+status+"</span><span>"+end+"</span>";
-  const total=r?.stream?r.stream.total_perception_ms+t.attributes+t.decision:t?.total;
+  const total=r?.timings_ms?.end_to_end??(r?.stream?r.stream.total_perception_ms+t.attributes+t.decision:t?.total);
   $("#latency").innerHTML=total!=null?(state.example?"示例推理耗时":"推理耗时")+"　<b>"+ms(total)+"</b>":state.busy?"已用 "+elapsed:"按需加载";
-  $("#runtime").textContent=optionsShown().backend.toUpperCase()+"　/　"+(r?.device||optionsShown().device).toUpperCase()+"　·　640 × 640";
+  $("#runtime").textContent=(r?.route?.backend||optionsShown().backend).toUpperCase()+"　/　"+(r?.device||optionsShown().device).toUpperCase()+"　·　640 × 640";
 }
 function busyTime(){return ((performance.now()-startAt)/1000).toFixed(1)+" s";}
 function renderPipeline(){
   const r=state.report,t=r?.timings_ms||{}, opt=optionsShown(),d=r?.decision;
   const track=state.mode!=="image";
   const clipDone=r?.objects.some(o=>o.clip);
+  const path=r?.route||{ocr:opt.task==="detect"?"off":opt.ocr,clip:opt.clip&&!["detect","text"].includes(opt.task),llm:opt.llm&&["auto","organize"].includes(opt.task)};
+  renderQuality(r);
   const nodes=[
     ["scan",track?"YOLO11 · ByteTrack":"YOLO11n",track?"检测跟踪":"目标检测",true,t.detection!=null,t.detection==null?"":ms(t.detection+(t.tracking||0)),"#eef1ff","#4959e9"],
-    ["ocr","RapidOCR","文字识别",opt.ocr!=="off",r&&opt.ocr!=="off",r?ms(t.privacy):"","#e9f8f5","#178f82"],
-    ["layers","CLIP","细粒度识别",opt.clip,clipDone,clipDone?ms(t.attributes):d?"无分析结果":"","#f1edff","#8854dc"],
-    ["sparkle","Qwen2.5","场景推理",opt.llm,d?.status==="ok",d?d.status==="ok"?ms(t.decision):d.status==="no_evidence"?"证据不足":"规则回退":"","#fff2e6","#dc822e"],
+    ["ocr","RapidOCR","文字识别",path.ocr!=="off",r&&path.ocr!=="off",r?ms(t.privacy):"","#e9f8f5","#178f82"],
+    ["layers","CLIP","细粒度识别",path.clip,clipDone,clipDone?ms(t.attributes):d?"无分析结果":"","#f1edff","#8854dc"],
+    ["sparkle","Qwen2.5",track?"事件与场景":"场景推理",path.llm,d?.status==="ok"||r?.stream?.event_summary?.status==="ok",d?d.status==="ok"||r?.stream?.event_summary?.status==="ok"?ms(t.decision+(t.event_summary||0)):d.status==="no_evidence"?"证据不足":"规则回退":"","#fff2e6","#dc822e"],
   ];
   $("#models").innerHTML=nodes.map(([ico,name,task,enabled,done,duration,bg,color])=>{
     const text=!enabled?"未启用":duration||"待处理";
@@ -158,7 +164,7 @@ function requestInput(){
     } else analyze();
   } else file.click();
 }
-async function analyze(){
+async function analyze(saveOnce=false){
   if(state.busy)return;
   if(!state.sample&&!state.file&&state.mode!=="camera"){file.click();return;}
   stopJob();const token=state.job;
@@ -179,7 +185,7 @@ async function analyze(){
     const ws=new WebSocket(url);state.socket=ws;ws.binaryType="blob";
     ws.onopen=()=>{
       if(token!==state.job){ws.close();return;}
-      ws.send(JSON.stringify({mode:state.mode,sample:state.sample,options:opts()}));
+      ws.send(JSON.stringify({mode:state.mode,sample:state.sample,options:saveOnce===true?{...opts(),history:true}:opts()}));
       if(state.file)ws.send(state.file);
       waitForMessage(state.mode==="image"?"检测目标并检查隐私":"正在初始化跟踪器");
     };

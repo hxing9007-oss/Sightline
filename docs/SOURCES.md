@@ -13,8 +13,12 @@
 | Qwen2.5 | 本地 [Ollama Qwen2.5 3B](https://ollama.com/library/qwen2.5:3b)，按 [Ollama 结构化输出](https://docs.ollama.com/capabilities/structured-outputs)提交 JSON Schema，接收结果后再做独立的证据校验。 |
 | 计算后端 | [PyTorch 历史构建](https://pytorch.org/get-started/previous-versions/)、[ONNX Runtime 执行提供程序](https://onnxruntime.ai/docs/execution-providers/)。本机用 cu128 版本 PyTorch 和 CPU 版 ONNX Runtime。 |
 | 图像与视频 | [OpenCV](https://opencv.org/) 处理像素、正面人脸检测和命令行取流，[PyAV](https://pyav.org/docs/stable/) 用于网页视频读取和结果编码。 |
+| 检索和元数据 | [FAISS](https://github.com/facebookresearch/faiss) 的 CPU 精确内积索引，Python 自带 SQLite 事务库，向量来自同一份 CLIP 权重。 |
+| 结构校验与资源观测 | [jsonschema](https://python-jsonschema.readthedocs.io/)、本地 Pydantic 模型与业务校验共同限制输出，[psutil](https://psutil.readthedocs.io/) 读取进程内存与可用 RAM。 |
 
 ## 数据与素材
+
+2.0 的[安全样本](../visionlab/fixtures/safety.json)含虚构上下文与无害的类别替换挑战。[表单生成与像素评测](../visionlab/privacy_lab.py)使用虚构字段。检测校准与定量实图评估按 COCO val2017 排序编号分开抽取，使用 `prepare --full-coco` 获取完整图像和标注。中文定性测试从本机归档读取三个手选 ID，原始照片未复制进发布包。
 
 - [COCO 2017](https://cocodataset.org/#download) 的 [val2017 图片](https://s3.amazonaws.com/images.cocodataset.org/zips/val2017.zip)和[训练及验证标注](https://s3.amazonaws.com/images.cocodataset.org/annotations/annotations_trainval2017.zip)。只使用验证集图像与 `instances_val2017.json` 计算完整检测指标。[COCO API](https://github.com/cocodataset/cocoapi) 提供评估方法。
 - [COCO8](https://docs.ultralytics.com/datasets/detect/coco8/) 的[小样本归档](https://github.com/ultralytics/assets/releases/download/v0.0.0/coco8.zip)用于后端联调和速度对照。使用全部八张图片时包含该小包的 train 和 val 两个子目录。
@@ -23,4 +27,4 @@
 - `street.mp4` 取自 [Ultralytics Assets 的演示短片](https://github.com/ultralytics/assets/releases/download/v0.0.0/solutions_ci_demo.mp4)，[发布页](https://github.com/ultralytics/assets/releases/tag/v0.0.0)。`street.jpg` 为抽取的首帧，跟踪示例为本程序输出。
 - `privacy.png` 是[合成测试卡生成脚本](../scripts/privacy_fixture.py)排版的虚构场景。指令隔离、敏感字段及普通文字测试集见 [evaluation.py](../visionlab/evaluation.py)。
 
-不同项目的代码、权重、数据、图片和视频分别适用各自的许可条件。重新分发或商用前请查阅各来源，尤其是 [Ultralytics 许可](https://www.ultralytics.com/license)、[Pexels 许可](https://www.pexels.com/license/)和 [COCO 使用说明](https://cocodataset.org/#termsofuse)。GitHub 仓库只发布经筛选的源码和文档，不随仓库分发这些素材。
+不同项目的代码、权重、数据、图片和视频分别适用各自的许可条件。重新分发或商用前请查阅各来源，尤其是 [Ultralytics 许可](https://www.ultralytics.com/license)、[Pexels 许可](https://www.pexels.com/license/)和 [COCO 使用说明](https://cocodataset.org/#termsofuse)。GitHub 仓库只发布经筛选的源码、必要配置和文档，不随仓库分发这些原始素材、模型或运行报告。

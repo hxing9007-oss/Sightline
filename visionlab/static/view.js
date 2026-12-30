@@ -17,6 +17,7 @@ const paths = {
   repeat:'M3 10a9 9 0 0 1 15-4l3 3M21 4v5h-5M21 14a9 9 0 0 1-15 4l-3-3M3 20v-5h5',
   code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   shield:'M12 2 4 5v6c0 5.2 3.5 8.4 8 11 4.5-2.6 8-5.8 8-11V5ZM8.5 12l2 2L15 9.5',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
   close:'M6 6l12 12M18 6 6 18', stop:'M6 6h12v12H6Z',play:'M6 4l13 8-13 8Z',
   check:'M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0Zm-14 0 3 3 5-6',
   info:'M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0ZM12 11v5m0-9v.1',
@@ -37,7 +38,7 @@ const blank = (ico,heading,hint="") => '<div class="panel-empty">'+icon(ico)+'<b
 const PALETTE = ["#75ccff","#5ce3b4","#ffcc63","#c5a3ff","#ff977f","#61e2ef","#ffb3d0","#d8de87"];
 const colorOf = (o,i) => PALETTE[(o.track_id?o.track_id-1:i)%PALETTE.length];
 const STATUSES = {ok:"本地 Qwen2.5",unavailable:"Ollama 不可用，使用规则",invalid:"输出校验失败，使用规则",timeout:"模型超时，使用规则",disabled:"规则分析",no_evidence:"证据不足，未调用模型"};
-const defaults = mode => ({backend:"torch",device:"auto",confidence:mode==="image"?.5:.35,iou:.55,ocr:"sensitive",faces:false,clip:true,llm:true});
+const defaults = mode => ({backend:"torch",device:"auto",confidence:mode==="image"?.5:.35,iou:.55,ocr:"sensitive",faces:false,clip:true,llm:true,task:"auto",adaptive:true,reviews:1,cache:true,history:false,rules:{}});
 const state = {
   mode:"image", sample:"desk", file:null, options:{image:defaults("image"),video:defaults("video"),camera:defaults("camera")},
   report:null, tab:"objects", selected:null, preview:null, busy:false, stats:null, playing:false, example:true,
@@ -65,6 +66,7 @@ function drawRegions() {
   overlay.replaceChildren();
   const r=state.report;
   if(!r||state.playing) return;
+  if(state.mode!=="image")drawZones(optionsShown().rules);
   const dense=r.objects.length>12;
   if($("#showBoxes").checked) {
     // Large boxes are drawn first so nested detections stay clickable.
@@ -76,7 +78,7 @@ function drawRegions() {
       b.style.setProperty("--tint",colorOf(o,i)); b.dataset.box=o.id;
       b.title=o.id+" · "+o.name+" "+pct(o.confidence)+(o.warnings.length?" · 待复核":"");
       b.setAttribute("aria-label",b.title); b.type="button";
-      const label=dense?o.id:(o.track_id?o.id+" ":"")+o.name;
+      const label=dense?o.id:(o.track_id?o.id+" ":"")+o.name+(o.warnings.length?" ?":"");
       b.innerHTML="<span>"+escapeHTML(label)+(dense?"":"<small>"+pct(o.confidence,0)+"</small>")+"</span>";
       region(b,o.box);
       b.onclick=()=>select(o.id,true);
@@ -132,6 +134,7 @@ function evidence(o,r) {
       pair("相似度差值",clip.detail_margin.toFixed(3)+(o.detail?" · 采纳":" · 未采纳"));
     rows+='<div class="note">CLIP 显示余弦相似度，分数越高表示图文越接近。</div>';
   } else rows+=pair("CLIP","未分析此框");
+  if(o.evidence?.final)rows+=reviewRows(o.evidence);
   if(tokens.length)rows+=pair("文字线索",tokens.join(" / "));
   if(o.warnings.length)rows+='<div class="warning">'+escapeHTML(o.warnings.join(" · "))+"，不参与收纳推荐。</div>";
   return '<div class="evidence">'+rows+"</div>";
@@ -169,7 +172,7 @@ function planHTML(r) {
     (d.corrections.length?'<div class="subhead">证据校验与修正</div><ul class="review-list">'+d.corrections.map(x=>"<li>"+escapeHTML(x.message)+"</li>").join("")+"</ul>":"");
 }
 function privacyHTML(r) {
-  const options=optionsShown(),s=r.stream||state.stats,off=options.ocr==="off";
+  const options=optionsShown(),s=r.stream||state.stats,off=(r.route?.ocr||options.ocr)==="off";
   const kinds=["策略已关闭","遮挡敏感信息","遮挡检出的全部文字"];
   const choice=kinds[off?0:options.ocr==="all_text"?2:1];
   const rows=r.texts.map(t=>'<button class="privacy-row" data-region="'+escapeHTML(t.id)+'">'+tag(t.id,t.masked?"sec":"")+
@@ -183,6 +186,7 @@ function privacyHTML(r) {
     pair("指令风险区域",off?"未检查":s?s.injection_regions:r.counts.injections)+
     pair(s?"整段视频累计遮挡区域":"已遮挡区域",s?s.redacted_regions:r.counts.redacted)+
     (audit?pair("无依据生成实体",audit.proposed_entities?audit.unsupported_entities+" / "+audit.proposed_entities:"无模型声明"):"")+
+    (audit?.unverified_entities!=null?pair("无对应框 · 尚未证实",audit.unverified_entities)+pair("类别矛盾 / 数量修正 / 引用修正",[audit.contradictions,audit.incorrect_counts,audit.invalid_references].join(" / ")):"")+
     '<div class="subhead"><span>'+(s?"当前帧":"图像")+' · 文字与人脸区域</span><span>'+r.texts.length+' 处</span></div>'+
     (rows||'<p class="note">无可展示区域。</p>');
 }
@@ -191,7 +195,7 @@ function renderDetails() {
   const old=d.scrollTop;
   $$("[data-tab]").forEach(b=>{b.classList.toggle("on",b.dataset.tab===state.tab);b.setAttribute("aria-pressed",b.dataset.tab===state.tab);});
   let html=blank("scan",state.busy?"正在处理输入":"等待输入",state.busy?"首次加载模型可能需要一些时间。":"选择本机素材或示例开始分析。");
-  if(r)html=({objects:objectsHTML,plan:planHTML,privacy:privacyHTML})[state.tab](r);
+  if(r)html=({objects:objectsHTML,plan:planHTML,privacy:privacyHTML,events:eventHTML})[state.tab](r);
   d.innerHTML=html+(r?.notes||[]).map(n=>'<div class="warning">'+escapeHTML(n)+'</div>').join("");
   $$("[data-object]",d).forEach(el=>{
     const id=el.dataset.object;
@@ -205,5 +209,6 @@ function renderDetails() {
     const box=$('[data-text="'+b.dataset.region+'"]');
     if(box)box.animate([{boxShadow:"0 0 0 4px #fff"},{boxShadow:"0 0 0 10px #ffc85900"}],{duration:850,iterations:2});
   });
+  $$("[data-event]",d).forEach(b=>b.onclick=()=>openEvent(b.dataset.event));
   d.scrollTop=old;
 }
